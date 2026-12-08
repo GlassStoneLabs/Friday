@@ -1913,7 +1913,17 @@ const RS = {
     let x = 1;
     for (let i = 0; i < 255; i++) { this.EXP[i] = x; this.LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
     for (let i = 255; i < 512; i++) this.EXP[i] = this.EXP[i - 255];
+    // full 256×256 product table (64 KB): MUL.subarray(c << 8, (c + 1) << 8) is
+    // "multiply by c" as one lookup per byte — no branch, no log/exp per byte.
+    this.MUL = new Uint8Array(65536);
+    for (let a = 1; a < 256; a++) for (let b = 1; b < 256; b++) this.MUL[(a << 8) | b] = this.EXP[this.LOG[a] + this.LOG[b]];
     this._ready = true;
+  },
+  // dst ^= c · src over GF(256), byte by byte via the product table
+  _mulAdd(dst, src, c) {
+    if (c === 1) { for (let b = 0, n = dst.length; b < n; b++) dst[b] ^= src[b]; return; }
+    const T = this.MUL.subarray(c << 8, (c + 1) << 8);
+    for (let b = 0, n = dst.length; b < n; b++) dst[b] ^= T[src[b]];
   },
   mul(a, b) { if (!a || !b) return 0; return this.EXP[this.LOG[a] + this.LOG[b]]; },
   inv(a) { return this.EXP[255 - this.LOG[a]]; },
@@ -1951,7 +1961,7 @@ const RS = {
     const M = this.matrix(k, m);
     for (let i = 0; i < m; i++) {
       const p = new Uint8Array(len);
-      for (let j = 0; j < k; j++) { const row = M[k + i][j], sj = shards[j]; if (!row) continue; for (let b = 0; b < len; b++) p[b] ^= this.mul(row, sj[b]); }
+      for (let j = 0; j < k; j++) { const row = M[k + i][j]; if (row) this._mulAdd(p, shards[j], row); }
       shards.push(p);
     }
     return { shards, len, origLen: bytes.length, k, m };
@@ -1967,7 +1977,7 @@ const RS = {
     const data = [];
     for (let j = 0; j < k; j++) {
       const d = new Uint8Array(len);
-      for (let t = 0; t < k; t++) { const f = inv[j][t]; if (!f) continue; const st = present[have[t]]; for (let b = 0; b < len; b++) d[b] ^= this.mul(f, st[b]); }
+      for (let t = 0; t < k; t++) { const f = inv[j][t]; if (f) this._mulAdd(d, present[have[t]], f); }
       data.push(d);
     }
     const out = new Uint8Array(origLen);
